@@ -330,10 +330,10 @@ static void JsonParser_SetErrorWithArgs(JsonParser* parser, JsonType type, JsonE
 
 #if defined(_MSC_VER) && _MSC_VER >= 1200
     sprintf_s(final_format, sizeof(final_format), templ_format, fmt, parser->line, parser->column, type_name);
-    sprintf_s(parser->errmsg, errmsg_size, final_format, valist);
+    vsprintf_s(parser->errmsg, errmsg_size, final_format, valist);
 #else
     sprintf(final_format, templ_format, fmt, parser->line, parser->column, type_name);
-    sprintf(parser->errmsg, final_format, valist);
+    vsnprintf(parser->errmsg, errmsg_size, final_format, valist);
 #endif
 }
 
@@ -370,7 +370,7 @@ static bool JsonParser_Init(JsonParser* parser, const char* jsonCode, int32_t js
 	parser->buffer       = jsonCode;
 	parser->length       = jsonLength;
 
-	parser->errmsg       = "Success!";
+	parser->errmsg       = NULL;
 	parser->errnum       = JsonError_None;
 
     parser->allocator    = allocator;
@@ -381,7 +381,7 @@ static bool JsonParser_Init(JsonParser* parser, const char* jsonCode, int32_t js
 /* @funcdef: JsonParser_IsAtEnd */
 static int JsonParser_IsAtEnd(const JsonParser* parser)
 {
-    return parser->cursor >= parser->length || parser->buffer[parser->cursor] <= 0;
+    return parser->cursor >= parser->length || parser->buffer[parser->cursor] == '\0';
 }
 
 /* @funcdef: JsonParser_PeekChar */
@@ -528,7 +528,7 @@ static void JsonParser_ParseNumber(JsonParser* parser, Json* outValue)
 		else if (c == '0')
 		{
 			c = JsonParser_NextChar(parser);
-			if (!isspace(c) && !ispunct(c))
+			if (c > 0 && !isspace(c) && !ispunct(c) && c != 'e')
 			{
 				JsonParser_Panic(parser, JsonType_Number, JsonError_UnexpectedToken, "JSON does not support number start with '0' (only standalone '0' is accepted)");
 			}
@@ -830,7 +830,7 @@ static char* JsonParser_ParseStringNoToken(JsonParser* parser, int32_t* outLengt
                 {
                     if (isxdigit((c0 = JsonParser_NextChar(parser))))
                     {
-                        c1 = c1 * 10 + (isdigit(c0) ? c0 - '0' : c0 < 'a' ? c0 - 'A' : c0 - 'a');
+                        c1 = c1 * 16 + (isdigit(c0) ? c0 - '0' : c0 < 'a' ? c0 - 'A' + 10 : c0 - 'a' + 10);
                     }
                     else
                     {
@@ -1068,7 +1068,7 @@ JsonResult JsonParse(const char* jsonCode, int32_t jsonCodeLength, JsonParseFlag
     // Done!
 	JsonResult result;
 	result.error = parser.errnum;
-	result.message = parser.errmsg;
+	result.message = parser.errmsg ? parser.errmsg : "Success!";
 
     //result.parser = NULL;
 	result.memoryUsage = (int32_t)(parser.allocator.lowerMarker - (uint8_t*)buffer);
@@ -1137,14 +1137,16 @@ bool JsonEquals(const Json a, const Json b)
 
     case JsonType_Array: {
         int32_t n;
-        if ((n = a.length) == a.length)
+        if ((n = a.length) != b.length)
         {
-            for (int32_t i = 0; i < n; i++)
+            return false;
+        }
+
+        for (int32_t i = 0; i < n; i++)
+        {
+            if (!JsonEquals(a.array[i], b.array[i]))
             {
-                if (!JsonEquals(a.array[i], b.array[i]))
-                {
-                    return false;
-                }
+                return false;
             }
         }
 
@@ -1153,19 +1155,21 @@ bool JsonEquals(const Json a, const Json b)
 
     case JsonType_Object: {
         int32_t n;
-        if ((n = a.length) == b.length)
+        if ((n = a.length) != b.length)
         {
-            for (int32_t i = 0; i < n; i++)
+            return false;
+        }
+        
+        for (int32_t i = 0; i < n; i++)
+        {
+            if (strcmp(a.object[i].name, b.object[i].name) != 0)
             {
-                if (strncmp(a.object[i].name, b.object[i].name, n) != 0)
-                {
-                    return false;
-                }
+                return false;
+            }
 
-                if (!JsonEquals(a.object[i].value, b.object[i].value))
-                {
-                    return false;
-                }
+            if (!JsonEquals(a.object[i].value, b.object[i].value))
+            {
+                return false;
             }
         }
 
@@ -1173,7 +1177,7 @@ bool JsonEquals(const Json a, const Json b)
     }
 
     case JsonType_String:
-        return a.length == b.length && strncmp(a.string, b.string, a.length) == 0;
+        return a.length == b.length && (a.length == 0 || strncmp(a.string, b.string, a.length) == 0);
 
     default:
         JSON_ASSERT(false, "invalid json type");
